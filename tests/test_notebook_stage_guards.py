@@ -15,7 +15,7 @@ def _sources():
 
 def test_notebook_checks_long_running_commands_and_full_test_suite():
     src = _sources()
-    checked = (2, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24)
+    checked = (2, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25)
     for cell in checked:
         source = src[cell]
         assert "run_checked(" in source, f"cell {cell} bypasses checked subprocesses"
@@ -28,6 +28,9 @@ def test_notebook_checks_long_running_commands_and_full_test_suite():
     assert "fresh checkpoint" in src[14]
     assert "retrieval-eval" in src[15]
     assert "hub-eval" in src[16]
+    # 9e: single-channel vs 3-channel HCAD, output-checked like the main run
+    assert "'hcad,hcad_single_channel'" in src[19]
+    assert "fresh results" in src[19]
 
 
 def test_settings_cell_exposes_only_the_judge_index():
@@ -88,9 +91,11 @@ def test_notebook_covers_revision_stages():
         assert key in src[17]
     assert "--no-deps" in src[4]
     assert "'WANDB_MODE'" in src[6]
-    assert "'50'" not in src[17] and "'50'" not in src[18]
-    assert "evidence_diagnostics" in src[19]
-    assert "'polarity'" in src[20] and "fresh results" in src[20]
-    assert "'medhallu'" in src[21]
-    assert "'figures'" in src[22]
-    assert "results/polarity_benchmark.json" in src[24]
+    assert "'50'" not in src[17] and "'50'" not in src[18] and "'50'" not in src[19]
+    assert "str(N_SAMPLES)" in src[19]
+    assert "evidence_diagnostics" in src[20]
+    assert "'polarity'" in src[21] and "fresh results" in src[21]
+    assert "'medhallu'" in src[22]
+    assert "'figures'" in src[23]
+    assert "results/polarity_benchmark.json" in src[25]
+    assert "results/base_paper_benchmark_results_single_channel.json" in src[25]
