@@ -72,7 +72,7 @@ def _make_pair_scorers(
         rel_ext = RelationExtractor()
 
     hcad = hcad_retriever
-    if "hcad" in arms and hcad is None:
+    if ({"hcad", "hcad_single_channel"} & set(arms)) and hcad is None:
         import networkx as nx
         from src.core.hcad_retriever import HCADRetriever
         hcad = HCADRetriever(graph=nx.Graph(), collection=None)
@@ -131,6 +131,15 @@ def _make_pair_scorers(
             return 0.0, 0.0
         return float(phi[0]), float(phi[1])
 
+    def _hcad_single_channel_pair(q: str, da: str, db: str) -> Tuple[float, float]:
+        # Same shared retriever and scorer; only the representation differs
+        # (one unified 1 x d vector instead of [E; R; M]).
+        from src.config import ABLATION_ENV
+        from src.evaluation.run_base_paper_benchmark import _env_overrides
+
+        with _env_overrides(ABLATION_ENV["hcad_single_channel"]):
+            return _hcad_pair(q, da, db)
+
     factory = {
         "bm25": _bm25_pair,
         "dense": _dense_pair,
@@ -138,6 +147,7 @@ def _make_pair_scorers(
         "reranker": _rerank_pair,
         "rel_prefix": _rel_prefix_pair,
         "hcad": _hcad_pair,
+        "hcad_single_channel": _hcad_single_channel_pair,
     }
     scorers: Dict[str, Callable[[str, str, str], Tuple[float, float]]] = {}
     for arm in arms:

@@ -40,7 +40,8 @@ DIMS = ["comprehensiveness", "diversity", "empowerment", "logical", "readability
 
 #: Canonical display order of arms (labels).
 SYSTEM_ORDER = [ARM_LABELS[a] for a in ("closed_book", "bm25", "dense", "hybrid", "reranker", "graphrag", "hcad",
-                                        "hcad_no_decoupling", "hcad_no_gs", "hcad_no_aniso", "hcad_no_gate")]
+                                        "hcad_single_channel", "hcad_no_decoupling", "hcad_no_gs",
+                                        "hcad_no_aniso", "hcad_no_gate")]
 CORE_SYSTEMS = [ARM_LABELS["closed_book"], ARM_LABELS["dense"], ARM_LABELS["hcad"]]
 SHORT = {ARM_LABELS[a]: ARM_SHORT_LABELS[a] for a in ARM_LABELS}
 
@@ -57,6 +58,7 @@ SYSTEM_STYLE = {
     ARM_LABELS["hcad_no_gs"]: {"color": "#D55E00", "marker": "X", "linestyle": "-"},
     ARM_LABELS["hcad_no_aniso"]: {"color": "#882255", "marker": "d", "linestyle": "--"},
     ARM_LABELS["hcad_no_gate"]: {"color": "#F0E442", "marker": "*", "linestyle": "-"},
+    ARM_LABELS["hcad_single_channel"]: {"color": "#44AA99", "marker": "<", "linestyle": "--"},
 }
 OUTCOME_COLORS = {"win": "#009E73", "tie": "#BBBBBB", "loss": "#D55E00"}
 

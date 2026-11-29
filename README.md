@@ -286,6 +286,50 @@ values; retrieval and model architecture are unchanged.
 | `HCAD_DENSE_ANCHOR_K` | `1` | Best full-text passages always admitted; `0` = legacy structure-only selection |
 | `HCAD_DENSE_ANCHOR_MIN` | `0.40` | Cosine floor a dense anchor must clear |
 | `HCAD_GROUP_FACTS` | `1` | One evidence line per (head, relation) hyperedge; `0` = one line per triple |
+| `HCAD_SINGLE_CHANNEL` | `0` | `1` = single-channel representation: one full-text 1×d vector instead of [E; R; M] (arm `hcad_single_channel`) |
+### Single-channel vs 3-channel representation
+`hcad_single_channel` answers "within the same HCAD architecture, does the
+3-channel [E; R; M] decoupling beat one unified semantic vector?". It
+replaces the decoupled 3×d matrix of the query and of every candidate with
+its single full-text S-PubMedBERT embedding. The candidate pool, the hybrid
+weighting (the structured half keeps weight 1 − w_d, now computed on the
+unified vector, where it reduces to the full-text cosine), lexical,
+cross-encoder and polarity terms, filter, decision gate, 350-word budget,
+prompt, generator and judges are all unchanged.
+
+`hcad_no_decoupling` (w_d = 1) answers a different question: it deletes
+the structured half of Φ instead of changing its representation.
+
+The toggle is read per call, so one shared retriever serves both arms in
+the same run and every paired test (Wilcoxon, McNemar, bootstrap CI,
+counterbalanced `hcad_vs_hcad_single_channel` win rate) is computed over the
+same questions:
+
+```bash
+# end-to-end: rubric scores, pairwise win rate, NDCG@5/Recall@5, latency, evidence diagnostics
+BENCHMARK_RESULTS_FILE=base_paper_benchmark_results_single_channel.json \
+BENCHMARK_CHECKPOINT=base_paper_checkpoint_single_channel.jsonl \
+python src/main.py base-paper --samples 50 --arms closed_book,dense,hcad,hcad_single_channel --plot
+# retrieval-only polarity / negation / exclusion (both arms in one result file)
+python src/main.py polarity --arms hcad,hcad_kg,hcad_single_channel,hcad_kg_single_channel
+python src/main.py polarity --mode store --arms dense,hcad,hcad_single_channel
+python src/main.py nevir --n 300 --arms hcad,hcad_single_channel
+python src/main.py excluir --n 300 --arms hcad,hcad_single_channel
+# MCQ accuracy and MedHallu (separate output file per system)
+python src/main.py mirage --n 50 --arms closed_book,hcad,hcad_single_channel
+python src/main.py medhallu --system hcad_single_channel --n 200
+```
+
+The polarity, NevIR, ExcluIR and MIRAGE commands above write to the same
+default result files as the full-arm runs. Pass `--output` to `polarity`,
+or copy the existing files first, if you need to keep earlier results.
+
+Caveat: the gate thresholds (Φ floor 0.52, OOD guard) were tuned on the
+3-channel score scale. In single-channel mode the structured half equals the
+full-text cosine, so Φ sits higher and the OOD guard's structural condition
+becomes a dense-cosine condition. Read `evidence_diagnostics` (items, words,
+gold-in-evidence rate) and the abstention counts next to the rubric scores.
+
 `python src/main.py retrieval-eval --pool dev` reports paired Recall@5/NDCG@5
 for the legacy baseline, each added change, and the full configuration.
 

@@ -35,6 +35,7 @@ from src.config import (
     map_relation_text,
     polarity_scoring_enabled,
     presence_masking_enabled,
+    single_channel_enabled,
 )
 from src.data.triple_text import canonical_direction, triple_to_sentence
 
@@ -664,7 +665,12 @@ class HCADRetriever:
             for r in (relations or []) if isinstance(r, dict)
         ]
 
-        if self.enable_decoupling:
+        # Representation for this call, fixed once so the query and the
+        # candidates can never be encoded differently. HCAD_SINGLE_CHANNEL=1
+        # (the "Single-Channel" arm) is read at call time like the other
+        # ablation toggles, so one shared retriever serves both arms.
+        decoupled = self.enable_decoupling and not single_channel_enabled()
+        if decoupled:
             Q, query_presence = self._decoupler.decouple(
                 query, entities=entities, relations=query_relations, return_presence=True
             )
@@ -766,7 +772,7 @@ class HCADRetriever:
             entities_list.append(ctx_entities_dict)
             relations_list.append(ctx_relations_list)
 
-        if self.enable_decoupling:
+        if decoupled:
             C_batch, candidate_presence = self._decoupler.decouple_batch(
                 candidate_docs,
                 entities_list=entities_list,

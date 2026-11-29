@@ -566,6 +566,7 @@ ARM_LABELS = {
     "hcad_no_gs": "HCAD-RAG w/o Soft Gram-Schmidt",
     "hcad_no_gate": "HCAD-RAG w/o Decision Gate",
     "hcad_no_aniso": "HCAD-RAG w/o Anisotropic Weighting",
+    "hcad_single_channel": "HCAD-RAG (Single-Channel)",
 }
 ARM_SHORT_LABELS = {
     "closed_book": BASELINE_SHORT_LABEL,
@@ -579,10 +580,17 @@ ARM_SHORT_LABELS = {
     "hcad_no_gs": "w/o Soft GS",
     "hcad_no_gate": "w/o Gate",
     "hcad_no_aniso": "w/o Aniso",
+    "hcad_single_channel": "Single-Channel",
 }
 STANDARD_ARMS = ["closed_book", "bm25", "dense", "hybrid", "hcad"]
 EXTENDED_ARMS = ["closed_book", "bm25", "dense", "hybrid", "reranker", "graphrag", "hcad"]
 ABLATION_ARMS = ["hcad_no_decoupling", "hcad_no_gs", "hcad_no_gate", "hcad_no_aniso"]
+# Representation comparison (3-channel [E; R; M] vs one unified 1 x d
+# vector). Selected explicitly with --arms; NOT part of --ablations, so the
+# composition and cost of existing ablation runs are unchanged.
+REPRESENTATION_ARMS = ["hcad_single_channel"]
+# Every arm served by the shared HCADRetriever through env overrides.
+HCAD_VARIANT_ARMS = ABLATION_ARMS + REPRESENTATION_ARMS
 
 # Labels used by checkpoints / result files written before the renaming.
 # Readers map them onto the current labels; writers never emit them.
@@ -609,6 +617,14 @@ ABLATION_ENV = {
     "hcad_no_gate": {"HCAD_DECISION_GATE": "0"},
     # Uniform (isotropic) feature weights instead of degree/conf/IDF blocks.
     "hcad_no_aniso": {"HCAD_ANISO_DIM_WEIGHTING": "0"},
+    # Single-channel representation: query and candidates are ONE full-text
+    # 1 x d embedding instead of the decoupled [E; R; M] matrix. The
+    # structured half of Phi keeps its weight (1 - w_d) but is computed on
+    # the unified vector; candidate pool, lexical/cross-encoder/polarity
+    # terms, filter, gate and budget are unchanged. Unlike
+    # hcad_no_decoupling (w_d = 1, which deletes that half of the score),
+    # this isolates the representation from the score weighting.
+    "hcad_single_channel": {"HCAD_SINGLE_CHANNEL": "1"},
 }
 
 
@@ -626,6 +642,17 @@ def ortho_strength() -> float:
 def decision_gate_enabled() -> bool:
     """Runtime toggle for the JEV decision gate (env HCAD_DECISION_GATE)."""
     return os.environ.get("HCAD_DECISION_GATE", "1") != "0"
+
+
+def single_channel_enabled() -> bool:
+    """Runtime toggle for the single-channel representation (env HCAD_SINGLE_CHANNEL).
+
+    When on, HCADRetriever skips semantic decoupling and represents the
+    query and every candidate by one unit-normalized full-text embedding
+    (stacked into the 3-row slot, so every channel is identical and the
+    presence-masked channel score reduces to the plain cosine).
+    """
+    return os.environ.get("HCAD_SINGLE_CHANNEL", "0") == "1"
 
 
 # ---------------------------------------------------------------------------

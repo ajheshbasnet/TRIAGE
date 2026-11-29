@@ -52,6 +52,7 @@ from src.config import (
     BASELINE_LABEL,
     BOOTSTRAP_RESAMPLES,
     EVIDENCE_WORD_BUDGET,
+    HCAD_VARIANT_ARMS,
     LATENCY_TIMED_RUNS,
     LLM_MAX_TOKENS,
     LLM_MODEL,
@@ -369,9 +370,13 @@ def _hcad_config_id() -> str:
         polarity_scoring_enabled,
         presence_masking_enabled,
         relation_vocab_enabled,
+        single_channel_enabled,
         tau_sat,
     )
     t_mode = os.getenv("HCAD_TENSOR_MODE", "static").strip().lower()
+    # Appended only when on, so every existing checkpoint keeps its id and
+    # still resumes; a process-wide HCAD_SINGLE_CHANNEL=1 run gets its own.
+    single = "|1ch=1" if single_channel_enabled() else ""
     return (
         f"evidence-v3|gen={LLM_MODEL}|dw={dense_weight():g}"
         f"|lw={lex_weight():g}|pol={int(polarity_scoring_enabled())}"
@@ -381,6 +386,7 @@ def _hcad_config_id() -> str:
         f"|mask={int(presence_masking_enabled())}|rv={int(relation_vocab_enabled())}"
         f"|ortho={ortho_strength():g}|gate={int(decision_gate_enabled())}"
         f"|gmin={gate_min_relevance():g}|ce={cross_encoder_weight():g}"
+        f"{single}"
     )
 
 
@@ -920,7 +926,7 @@ def build_arms(arm_ids: Sequence[str]) -> Dict[str, BenchmarkArm]:
         arms["reranker"] = BenchmarkArm("reranker", ARM_LABELS["reranker"],
                                         reranker.retrieve, build_rag_messages)
 
-    hcad_ids = [a for a in arm_ids if a == "hcad" or a in ABLATION_ARMS]
+    hcad_ids = [a for a in arm_ids if a == "hcad" or a in HCAD_VARIANT_ARMS]
     if hcad_ids or "graphrag" in arm_ids:
         from src.core.hcad_retriever import HCADRetriever
 

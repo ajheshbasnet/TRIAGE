@@ -24,6 +24,7 @@ CLI:  python -m src.evaluation.hallucination_evaluator --system hcad --n 200
 
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -389,7 +390,8 @@ def main(argv=None) -> None:
 
     parser = argparse.ArgumentParser(description="MedHallu hallucination evaluation")
     parser.add_argument("--system", default="detector",
-                        choices=["detector", "closed_book", "dense", "hcad"],
+                        choices=["detector", "closed_book", "dense", "hcad",
+                                 "hcad_single_channel"],
                         help="'detector' scores the classifier only; the others "
                              "generate answers through that system")
     parser.add_argument("--n", type=int, default=DEFAULT_EVAL_SAMPLES)
@@ -399,14 +401,20 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-    from src.config import ARM_LABELS
+    from src.config import ABLATION_ENV, ARM_LABELS
+
+    if args.system in ABLATION_ENV:
+        # One system per process: apply the arm's toggles process-wide
+        # (HCAD_SINGLE_CHANNEL=1 for hcad_single_channel). Output goes to
+        # its own medhallu_<label>.json, never over the 3-channel file.
+        os.environ.update(ABLATION_ENV[args.system])
 
     if args.system == "detector":
         system, mode = SimpleNamespace(model=args.classifier_model), "detector"
         name = f"detector_{args.classifier_model.replace(':', '-')}"
     else:
         mode, name = "system_answers", ARM_LABELS[args.system]
-        if args.system == "hcad":
+        if args.system in ("hcad", "hcad_single_channel"):
             from src.core.hcad_retriever import HCADRetriever
             system = HCADRetriever()
         elif args.system == "dense":

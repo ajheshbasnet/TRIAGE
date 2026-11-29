@@ -69,7 +69,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import POLARITY_TOP_K, RESULTS_DIR  # noqa: E402
+from src.config import ABLATION_ENV, POLARITY_TOP_K, RESULTS_DIR  # noqa: E402
 from src.evaluation.stats import bootstrap_ci, mcnemar_exact  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -516,6 +516,23 @@ def make_hcad_ranker(corpus: Sequence[Dict], retriever=None,
     return rank
 
 
+#: Single-channel HCAD arms: the same ranker as their 3-channel twin, run
+#: under the hcad_single_channel env override (one unified 1 x d vector
+#: instead of [E; R; M]). Shared retriever, so only the representation differs.
+SINGLE_CHANNEL_ARMS = {"hcad_single_channel": "hcad",
+                       "hcad_kg_single_channel": "hcad_kg"}
+
+
+def with_env(fn: Callable, env: Dict[str, str]) -> Callable:
+    """Wrap a ranker/retriever so every call runs under ``env`` overrides."""
+    from src.evaluation.run_base_paper_benchmark import _env_overrides
+
+    def wrapped(*args, **kwargs):
+        with _env_overrides(env):
+            return fn(*args, **kwargs)
+    return wrapped
+
+
 # ---------------------------------------------------------------------------
 # Metrics
 # ---------------------------------------------------------------------------
@@ -684,7 +701,7 @@ def run_polarity_benchmark(arms: Sequence[str] = ("bm25", "dense", "hybrid", "re
         from src.baselines.cross_encoder_rag import MedCPTCrossEncoder
         shared_ce = MedCPTCrossEncoder()
     shared_hcad = hcad_retriever
-    if shared_hcad is None and ({"hcad", "hcad_kg"} & set(arms)):
+    if shared_hcad is None and ({"hcad", "hcad_kg", *SINGLE_CHANNEL_ARMS} & set(arms)):
         import networkx as nx
         from src.core.hcad_retriever import HCADRetriever
         shared_hcad = HCADRetriever(graph=nx.Graph(), collection=None)
@@ -706,6 +723,11 @@ def run_polarity_benchmark(arms: Sequence[str] = ("bm25", "dense", "hybrid", "re
             rankers[arm] = make_hcad_ranker(corpus, shared_hcad, with_kg_metadata=False)
         elif arm == "hcad_kg":
             rankers[arm] = make_hcad_ranker(corpus, shared_hcad, with_kg_metadata=True)
+        elif arm in SINGLE_CHANNEL_ARMS:
+            rankers[arm] = with_env(
+                make_hcad_ranker(corpus, shared_hcad,
+                                 with_kg_metadata=SINGLE_CHANNEL_ARMS[arm] == "hcad_kg"),
+                ABLATION_ENV["hcad_single_channel"])
         else:
             raise ValueError(f"Unknown polarity arm {arm!r}")
 
@@ -742,24 +764,38 @@ def run_store_polarity_benchmark(arms: Sequence[str] = ("dense", "hcad"),
                                  output_path: Optional[Path] = None) -> Dict:
     """Store mode: full retrieval over the built vector store / PrimeKG."""
     retrievers: Dict[str, Callable[[str], List[Dict]]] = {}
+    hcad = None  # one retriever shared by the 3-channel and single-channel arms
     for arm in arms:
         if arm == "dense":
             from src.baselines.vanilla_vector_rag import VanillaVectorRAG
             dense = VanillaVectorRAG()
             retrievers[arm] = lambda q, d=dense: d.retrieve(q, top_k=k)
-        elif arm == "hcad":
-            from src.core.hcad_retriever import HCADRetriever
-            hcad = HCADRetriever(fail_on_vector_error=True)
+        elif arm in ("hcad", "hcad_single_channel"):
+            if hcad is None:
+                from src.core.hcad_retriever import HCADRetriever
+                hcad = HCADRetriever(fail_on_vector_error=True)
             retrievers[arm] = lambda q, h=hcad: h.retrieve(q)
+            if arm == "hcad_single_channel":
+                retrievers[arm] = with_env(retrievers[arm], ABLATION_ENV[arm])
         else:
-            raise ValueError(f"Store mode supports arms 'dense' and 'hcad', got {arm!r}")
+            raise ValueError(
+                f"Store mode supports arms 'dense', 'hcad' and 'hcad_single_channel', got {arm!r}")
     queries = build_queries()
     results = evaluate_store_retrievers(retrievers, queries, k=k)
+    # Paired McNemar on per-query polarity errors (same rule as corpus mode).
+    significance = {}
+    if "hcad" in results:
+        ref_ok = [not r["polarity_error"] for r in results["hcad"]["per_query"]]
+        for arm, r in results.items():
+            if arm != "hcad":
+                significance[f"hcad_vs_{arm}"] = mcnemar_exact(
+                    ref_ok, [not row["polarity_error"] for row in r["per_query"]])
     payload = {
         "benchmark": "paired_polarity_indication_vs_contraindication",
         "mode": "store", "k": k, "n_pairs": len(PAIRS), "n_queries": len(queries),
         "arms": {a: {key: v for key, v in r.items() if key != "per_query"}
                  for a, r in results.items()},
+        "significance_mcnemar_polarity_error": significance,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     out = output_path or (RESULTS_DIR / "polarity_benchmark_store.json")
@@ -779,7 +815,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                         help="corpus: controlled curated corpus (default); "
                              "store: full retrieval over the built vector store / PrimeKG")
     parser.add_argument("--arms", default=None,
-                        help="corpus: bm25,dense,hybrid,hcad,hcad_kg; store: dense,hcad")
+                        help="corpus: bm25,dense,hybrid,hcad,hcad_kg,hcad_single_channel,"
+                             "hcad_kg_single_channel; store: dense,hcad,hcad_single_channel")
     parser.add_argument("--k", type=int, default=POLARITY_TOP_K)
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args(argv)

@@ -247,7 +247,8 @@ Examples:
     for p_ in (p_eval, p_bench, p_bp):
         p_.add_argument("--arms", default=None,
                         help="comma list: closed_book,bm25,dense,hybrid,reranker,graphrag,hcad,"
-                             "hcad_no_decoupling,hcad_no_gs,hcad_no_gate,hcad_no_aniso")
+                             "hcad_no_decoupling,hcad_no_gs,hcad_no_gate,hcad_no_aniso,"
+                             "hcad_single_channel")
         p_.add_argument("--ablations", action="store_true",
                         help="add the three HCAD component-ablation arms")
         p_.add_argument("--latency-runs", type=int, default=None,
@@ -259,7 +260,9 @@ Examples:
     p_pol.add_argument("--mode", choices=["corpus", "store"], default="corpus",
                        help="corpus: curated minimal-pair corpus; store: full KG/vector-store retrieval")
     p_pol.add_argument("--arms", default=None,
-                       help="corpus: bm25,dense,hybrid,reranker,rel_prefix,hcad,hcad_kg; store: dense,hcad")
+                       help="corpus: bm25,dense,hybrid,reranker,rel_prefix,hcad,hcad_kg,"
+                            "hcad_single_channel,hcad_kg_single_channel; "
+                            "store: dense,hcad,hcad_single_channel")
     p_pol.add_argument("--k", type=int, default=None)
     p_pol.set_defaults(func=cmd_polarity)
 
@@ -282,7 +285,8 @@ Examples:
     # MedHallu
     p_mh = subparsers.add_parser("medhallu", help="MedHallu hallucination evaluation")
     p_mh.add_argument("--system", default="detector",
-                      choices=["detector", "closed_book", "dense", "hcad"])
+                      choices=["detector", "closed_book", "dense", "hcad",
+                               "hcad_single_channel"])
     p_mh.add_argument("--n", type=int, default=200)
     p_mh.set_defaults(func=cmd_medhallu)
 
