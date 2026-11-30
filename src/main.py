@@ -253,6 +253,12 @@ Examples:
                         help="add the three HCAD component-ablation arms")
         p_.add_argument("--latency-runs", type=int, default=None,
                         help="warm timed retrieval runs per question (default LATENCY_TIMED_RUNS)")
+        p_.add_argument("--reuse-hcad-from", nargs="?", default=None,
+                        const="base_paper_checkpoint.jsonl", metavar="CHECKPOINT",
+                        help="do NOT re-run the HCAD-RAG arm: read its per-question results "
+                             "from this checkpoint (file name in results/, default the main "
+                             "benchmark checkpoint). Needs a separate BENCHMARK_CHECKPOINT; "
+                             "no pairwise judging is done.")
 
     # polarity benchmark (reviewers: titular claim untested)
     p_pol = subparsers.add_parser(
@@ -371,6 +377,8 @@ def _benchmark_kwargs(args) -> dict:
         kwargs["include_ablations"] = True
     if getattr(args, "latency_runs", None):
         kwargs["latency_runs"] = args.latency_runs
+    if getattr(args, "reuse_hcad_from", None):
+        kwargs["reuse_hcad_from"] = args.reuse_hcad_from
     return kwargs
 
 

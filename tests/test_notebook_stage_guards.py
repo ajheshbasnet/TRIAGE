@@ -29,7 +29,10 @@ def test_notebook_checks_long_running_commands_and_full_test_suite():
     assert "retrieval-eval" in src[15]
     assert "hub-eval" in src[16]
     # 9e: single-channel vs 3-channel HCAD, output-checked like the main run
-    assert "'hcad,hcad_single_channel'" in src[19]
+    # only the single-channel arm runs; HCAD-RAG is reused from the main run
+    assert "'--arms', 'hcad_single_channel'," in src[19]
+    assert "'--reuse-hcad-from', 'base_paper_checkpoint.jsonl'" in src[19]
+    assert "HCAD_TAU_SAT" in src[19]
     assert "fresh results" in src[19]
 
 

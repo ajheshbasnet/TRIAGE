@@ -404,12 +404,76 @@ def _config_matches(record: Dict[str, Any],
             and record.get("hcad_config_id") == _hcad_config_id())
 
 
+#: Per-arm sections of a checkpoint record (keyed by arm label).
+_PER_ARM_SECTIONS = ("answers", "scores", "latency", "retrieval", "evidence", "citations")
+
+
+def _merge_reused_arms(record: Dict[str, Any], source: Optional[Dict[str, Any]],
+                       labels: Sequence[str]) -> Dict[str, Any]:
+    """Copy the per-arm results of ``labels`` from ``source`` into ``record``.
+
+    Results the record already holds are kept (a checkpoint that ran the arm
+    itself wins over the reused one). Returns a new dict; nothing is written
+    back to either checkpoint.
+    """
+    if not source:
+        return record
+    merged = dict(record)
+    for section in _PER_ARM_SECTIONS:
+        theirs = source.get(section)
+        if not isinstance(theirs, dict):
+            continue
+        mine = dict(merged.get(section) or {})
+        for label in labels:
+            if label in theirs and label not in mine:
+                mine[label] = theirs[label]
+        merged[section] = mine
+    return merged
+
+
+def _reused_arm_records(reference_path: Path, samples: Sequence[Dict[str, Any]],
+                        question_pool: str, question_set_id: str,
+                        judge_names: Sequence[str], label: str) -> Dict[str, Dict[str, Any]]:
+    """Records of ``label`` from another run's checkpoint, keyed by question.
+
+    Only records of the SAME question set, pool, judge panel and HCAD config
+    count. Raises when any question lacks a judged result for ``label``, so a
+    missing or mismatched reference run is reported before any GPU work.
+    """
+    if not reference_path.exists():
+        raise RuntimeError(
+            f"Cannot reuse {label} results: {reference_path} does not exist. "
+            "Run the main benchmark first (same questions, judges and HCAD config).")
+    records = _records_from_checkpoint(
+        reference_path, {s["question"] for s in samples}, question_pool=question_pool,
+        question_set_id=question_set_id, required_judges=judge_names)
+    by_question = {
+        rec["question"]: rec for rec in records["per_question"]
+        if ((rec.get("scores") or {}).get(label) or {}).get("consensus")
+    }
+    missing = [s["question"] for s in samples if s["question"] not in by_question]
+    if missing:
+        raise RuntimeError(
+            f"Cannot reuse {label} results from {reference_path.name}: "
+            f"{len(missing)}/{len(samples)} questions have no judged {label} record for "
+            f"this question set, judge panel {list(judge_names)} and HCAD config "
+            f"{_hcad_config_id()!r}. Finish the main benchmark with the same settings "
+            f"first. First missing question: {missing[0][:80]!r}")
+    return by_question
+
+
 def _records_from_checkpoint(
     checkpoint_path: Path, sample_questions: set, question_pool: Optional[str] = None,
     question_set_id: Optional[str] = None,
     required_judges: Optional[Sequence[str]] = None,
+    reuse: Optional[Dict[str, Dict[str, Any]]] = None,
+    reuse_labels: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Load the newest per-question record for every question in this run.
+
+    ``reuse`` (question -> record of ANOTHER run on the same questions) fills
+    in the per-arm results of ``reuse_labels`` that this run did not produce
+    itself - see ``run_benchmark(reuse_hcad_from=...)``.
 
     Aggregating from the checkpoint (not session memory) keeps resumed runs
     correct: questions evaluated before the interruption keep their records,
@@ -435,6 +499,11 @@ def _records_from_checkpoint(
                             or record.get("question_set_id") == question_set_id)
                             and _config_matches(record, required_judges)):
                         by_question[record["question"]] = _normalize_record(record)  # later lines win
+
+    if reuse:
+        for question, record in list(by_question.items()):
+            by_question[question] = _merge_reused_arms(
+                record, reuse.get(question), reuse_labels)
 
     labels = list(ARM_LABELS.values())
     scoring: Dict[str, List[Dict[str, Any]]] = {label: [] for label in labels}
@@ -875,7 +944,8 @@ def resolve_arms(arms: Optional[Sequence[str]] = None,
 
 def selection_pairs(arm_ids: Sequence[str]) -> List[tuple]:
     """HCAD-RAG vs every other arm, plus Dense vs Closed-Book (retrieval gain)."""
-    pairs = [("hcad", other) for other in arm_ids if other != "hcad"]
+    pairs = ([("hcad", other) for other in arm_ids if other != "hcad"]
+             if "hcad" in arm_ids else [])
     if "dense" in arm_ids and "closed_book" in arm_ids:
         pairs.append(("dense", "closed_book"))
     return pairs
@@ -958,8 +1028,8 @@ def build_arms(arm_ids: Sequence[str]) -> Dict[str, BenchmarkArm]:
                 arm_id, ARM_LABELS[arm_id], hcad.retrieve, hcad.build_messages,
                 env=dict(ABLATION_ENV.get(arm_id, {})),
                 stage_timings=lambda h=hcad: dict(h._last_stage_timings or {}))
-        if "hcad" in arms:
-            arms["hcad"]._retriever = hcad  # type: ignore[attr-defined]
+        for arm_id in hcad_ids:
+            arms[arm_id]._retriever = hcad  # type: ignore[attr-defined]
     return {a: arms[a] for a in arm_ids}
 
 
@@ -1351,14 +1421,26 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
                   judge: Optional[MultiJudgeEvaluator] = None,
                   latency_runs: int = LATENCY_TIMED_RUNS,
                   built_arms: Optional[Dict[str, BenchmarkArm]] = None,
-                  samples: Optional[List[Dict[str, Any]]] = None):
+                  samples: Optional[List[Dict[str, Any]]] = None,
+                  reuse_hcad_from: Optional[Path] = None):
     """Multi-judge, N-arm benchmark (closed-book, BM25, dense, hybrid, HCAD
     + optional ablations) with significance tests and latency breakdown.
 
     ``judge``, ``built_arms`` and ``samples`` are injection points for
     tests; production runs build them from config.
+
+    ``reuse_hcad_from`` names the checkpoint of an earlier run on the SAME
+    questions, judges and HCAD config. The HCAD-RAG arm is then NOT re-run:
+    only the other requested arms are retrieved, generated and rubric-scored,
+    and HCAD-RAG's per-question results are read from that checkpoint for the
+    score table and the paired significance tests. No pairwise (head-to-head)
+    judging is done in this mode - it needs both answers in one judge call.
     """
     arm_ids = resolve_arms(arms, include_ablations)
+    # Arms actually retrieved / generated / judged in this process.
+    run_ids = [a for a in arm_ids if a != "hcad"] if reuse_hcad_from else list(arm_ids)
+    if reuse_hcad_from and not run_ids:
+        raise ValueError("reuse_hcad_from needs at least one arm other than 'hcad' to run.")
     judge = judge or MultiJudgeEvaluator.from_config()
     logger.info("Arms: %s", [ARM_LABELS[a] for a in arm_ids])
     # Fail before hours of retrieval/generation when a judge is not pulled,
@@ -1371,8 +1453,23 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
     hcad_config_id = _hcad_config_id()
     logger.info("HCAD evidence config: %s", hcad_config_id)
 
-    systems = built_arms or build_arms(arm_ids)
-    hcad_retriever = getattr(systems.get("hcad"), "_retriever", None)
+    checkpoint_path = RESULTS_DIR / os.getenv(
+        "BENCHMARK_CHECKPOINT", "base_paper_checkpoint.jsonl")
+    if reuse_hcad_from:
+        reuse_hcad_from = Path(reuse_hcad_from)
+        if not reuse_hcad_from.is_absolute() and not reuse_hcad_from.exists():
+            reuse_hcad_from = RESULTS_DIR / reuse_hcad_from
+        if reuse_hcad_from.resolve() == checkpoint_path.resolve():
+            raise RuntimeError(
+                f"reuse_hcad_from points at this run's own checkpoint ({checkpoint_path}). "
+                "Set BENCHMARK_CHECKPOINT to a separate file so the reference run "
+                "is never appended to.")
+        logger.info("HCAD-RAG arm is reused from %s (not re-run).", reuse_hcad_from)
+
+    systems = built_arms or build_arms(run_ids)
+    hcad_retriever = next(
+        (r for r in (getattr(systems.get(a), "_retriever", None)
+                     for a in ["hcad", *run_ids]) if r is not None), None)
     gate_mode = getattr(hcad_retriever, "gate_mode", "n/a")
     expected_gate_mode = os.environ.get("HCAD_EXPECTED_GATE_MODE", "").strip() or None
     logger.info("JEV gate mode: %s (expected: %s)", gate_mode, expected_gate_mode or "any")
@@ -1394,18 +1491,25 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
         )
     logger.info("Loaded %d clinical test cases.", len(samples))
 
-    checkpoint_path = RESULTS_DIR / os.getenv(
-        "BENCHMARK_CHECKPOINT", "base_paper_checkpoint.jsonl")
     question_cache_path = _paper_question_cache_path(num_samples, question_pool)
     question_set_id = _question_set_id(samples)
+    reused: Optional[Dict[str, Dict[str, Any]]] = None
+    if reuse_hcad_from:
+        # Before any retrieval/generation: a missing reference must not be
+        # discovered after hours of GPU time.
+        reused = _reused_arm_records(reuse_hcad_from, samples, question_pool,
+                                     question_set_id, judge_names, ARM_LABELS["hcad"])
     checkpoint_upload_every = int(os.getenv("WANDB_CHECKPOINT_EVERY", "5"))
     evaluated_this_session = 0
     completed_questions = _completed_questions_from_checkpoint(
         checkpoint_path, question_pool, question_set_id,
-        required_arms=arm_ids, required_judges=judge_names,
+        required_arms=run_ids, required_judges=judge_names,
     )
     logger.info("Resuming: %d samples already checkpointed.", len(completed_questions))
-    pairs = selection_pairs(arm_ids)
+    pairs = selection_pairs(run_ids)
+    # Arm whose contexts decide the record's grounded/parametric label.
+    grounding_arm = "hcad" if "hcad" in run_ids else next(
+        (a for a in run_ids if a in HCAD_VARIANT_ARMS), None)
 
     for idx, sample in enumerate(samples):
         q = sample["question"]
@@ -1416,7 +1520,7 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
         logger.info("Evaluating Sample %d/%d: %.70s...", idx + 1, len(samples), q)
 
         answers, evidence, contexts_by_arm, latency = {}, {}, {}, {}
-        for arm_id in arm_ids:
+        for arm_id in run_ids:
             arm = systems[arm_id]
             contexts, lat = timed_retrieval(arm, q, latency_runs)
             answer, gen_stats = generate_answer(arm, q, contexts)
@@ -1432,11 +1536,11 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
 
         # Judge inputs use neutral [Doc i] citation tags for every arm (blind
         # judging); raw answers are kept for citation precision below.
-        judge_answers = {a: _blind_citation_tags(answers[a]) for a in arm_ids}
+        judge_answers = {a: _blind_citation_tags(answers[a]) for a in run_ids}
         scores = {
             ARM_LABELS[a]: judge.evaluate_scoring(q, judge_answers[a], ref,
                                                   answer_evidence=evidence[a])
-            for a in arm_ids
+            for a in run_ids
         }
         selection = {
             comparison_key(a, b): judge.evaluate_selection(
@@ -1449,7 +1553,7 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
         sample_retrieval: Dict[str, Dict[str, float]] = {}
         sample_citations: Dict[str, Dict[str, Any]] = {}
         sample_evidence: Dict[str, Dict[str, Any]] = {}
-        for arm_id in arm_ids:
+        for arm_id in run_ids:
             if systems[arm_id].retrieve is None:
                 continue
             label, contexts = ARM_LABELS[arm_id], contexts_by_arm[arm_id]
@@ -1463,7 +1567,7 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
             sample_citations[label] = citation_precision(
                 answers[arm_id], [_context_document(c) for c in contexts])
 
-        hcad_contexts = contexts_by_arm.get("hcad") or []
+        hcad_contexts = contexts_by_arm.get(grounding_arm) or []
         with open(checkpoint_path, "a", encoding="utf-8") as ckpt:
             ckpt.write(json.dumps({
                 "schema": 2,
@@ -1474,12 +1578,12 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
                 "source_chunk_id": sample.get("source_chunk_id", ""),
                 "question_pool": sample.get("pool", question_pool),
                 "question_set_id": question_set_id,
-                "arms": {a: ARM_LABELS[a] for a in arm_ids},
+                "arms": {a: ARM_LABELS[a] for a in run_ids},
                 "judges": judge_names,
                 "hcad_config_id": hcad_config_id,
                 "grounded_mode": "grounded" if hcad_contexts else "parametric",
                 "n_hcad_contexts": len(hcad_contexts),
-                "answers": {ARM_LABELS[a]: answers[a] for a in arm_ids},
+                "answers": {ARM_LABELS[a]: answers[a] for a in run_ids},
                 "scores": scores,
                 "selection": selection,
                 "latency": latency,
@@ -1518,6 +1622,7 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
     records = _records_from_checkpoint(
         checkpoint_path, {s["question"] for s in samples}, question_pool=question_pool,
         question_set_id=question_set_id, required_judges=judge_names,
+        reuse=reused, reuse_labels=[ARM_LABELS["hcad"]],
     )
     aggregates = aggregate_results(records, arm_ids, judge_names)
 
@@ -1547,6 +1652,8 @@ def run_benchmark(num_samples: int = 10, output_path: Optional[Path] = None,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "num_samples": len(samples),
             "arms": {a: ARM_LABELS[a] for a in arm_ids},
+            "arms_run_in_this_session": list(run_ids),
+            "hcad_reused_from": reuse_hcad_from.name if reuse_hcad_from else None,
             "ablation_env": {a: ABLATION_ENV[a] for a in arm_ids if a in ABLATION_ENV},
             "generator": {"model": LLM_MODEL, "label": BASELINE_LABEL},
             "judges": judge.manifest(),

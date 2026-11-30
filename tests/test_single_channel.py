@@ -237,11 +237,12 @@ def _two_arm_cli(monkeypatch, tmp_path, argv):
         return {a: runner.BenchmarkArm(a, ARM_LABELS[a], retr, msgs) for a in arm_ids}
 
     def fake_generate(arm, q, contexts):
+        calls["generated"].append(arm.arm_id)
         text = ("HCADANS " if arm.arm_id == "hcad" else "other ") + q + " [Doc 1]"
         return text, {"t_generation": 1.0, "prompt_tokens": 10, "completion_tokens": 5,
                       "prefill_s": 0.1, "decode_s": 0.5, "tokens_per_second": 10.0}
 
-    calls = {"questions": 0}
+    calls = {"questions": 0, "generated": []}
 
     def fake_questions(n, pool="test"):
         calls["questions"] += 1
@@ -283,9 +284,101 @@ def test_two_arm_single_channel_cli_run_with_plot(tmp_path, monkeypatch):
 def test_reduced_arm_plot_on_main_results_fails_before_the_run(tmp_path, monkeypatch):
     monkeypatch.delenv("BENCHMARK_RESULTS_FILE", raising=False)
     monkeypatch.delenv("BENCHMARK_CHECKPOINT", raising=False)
-    calls = {"questions": 0}
+    calls = {"questions": 0, "generated": []}
     with pytest.raises(SystemExit, match="closed_book, dense and hcad"):
         calls = _two_arm_cli(monkeypatch, tmp_path, [
             "base-paper", "--samples", "4", "--arms", "hcad,hcad_single_channel", "--plot"])
     assert calls["questions"] == 0
     assert not (tmp_path / "base_paper_checkpoint.jsonl").exists()
+
+
+# ---------------------------------------------------------------------------
+# Single-channel ONLY (cell 9e): the 3-channel HCAD-RAG arm is not re-run, its
+# per-question results come from the main benchmark's checkpoint.
+# ---------------------------------------------------------------------------
+
+_SC_ENV = {"BENCHMARK_CHECKPOINT": "base_paper_checkpoint_single_channel.jsonl",
+           "BENCHMARK_RESULTS_FILE": "base_paper_benchmark_results_single_channel.json"}
+_SC_ARGV = ["base-paper", "--samples", "4", "--arms", "hcad_single_channel",
+            "--reuse-hcad-from", "base_paper_checkpoint.jsonl", "--plot"]
+
+
+def _run_main_benchmark(monkeypatch, tmp_path):
+    monkeypatch.delenv("BENCHMARK_RESULTS_FILE", raising=False)
+    monkeypatch.delenv("BENCHMARK_CHECKPOINT", raising=False)
+    _two_arm_cli(monkeypatch, tmp_path, [
+        "base-paper", "--samples", "4", "--arms", "closed_book,dense,hcad"])
+    assert (tmp_path / "base_paper_checkpoint.jsonl").exists()
+
+
+def test_single_channel_only_reuses_hcad_from_main_checkpoint(tmp_path, monkeypatch):
+    import json
+
+    from src.config import ARM_LABELS
+
+    _run_main_benchmark(monkeypatch, tmp_path)
+    main_ckpt = (tmp_path / "base_paper_checkpoint.jsonl").read_text(encoding="utf-8")
+    for key, value in _SC_ENV.items():
+        monkeypatch.setenv(key, value)
+    calls = _two_arm_cli(monkeypatch, tmp_path, _SC_ARGV)
+
+    # only the single-channel arm was generated; the main checkpoint is untouched
+    assert calls["generated"] == ["hcad_single_channel"] * 4
+    assert (tmp_path / "base_paper_checkpoint.jsonl").read_text(encoding="utf-8") == main_ckpt
+    rows = [json.loads(line) for line in
+            (tmp_path / _SC_ENV["BENCHMARK_CHECKPOINT"]).read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 4
+    assert all(set(r["arms"]) == {"hcad_single_channel"} and not r["selection"] for r in rows)
+
+    res = json.loads((tmp_path / _SC_ENV["BENCHMARK_RESULTS_FILE"]).read_text(encoding="utf-8"))
+    hcad, single = ARM_LABELS["hcad"], ARM_LABELS["hcad_single_channel"]
+    assert set(res["scoring_based_assessment"]) == {hcad, single}
+    assert res["scoring_based_assessment"][hcad]["overall_score"] > \
+        res["scoring_based_assessment"][single]["overall_score"]
+    comp = res["statistical_tests"]["comparisons"]["hcad_vs_hcad_single_channel"]
+    assert comp["consensus"]["n_paired"] == 4
+    assert comp["consensus"]["paired_difference_ci"]["mean_difference"] > 0
+    assert res["selection_based_assessment"] == {}
+    manifest = res["run_manifest"]
+    assert manifest["hcad_reused_from"] == "base_paper_checkpoint.jsonl"
+    assert manifest["arms_run_in_this_session"] == ["hcad_single_channel"]
+    stem = "base_paper_benchmark_results_single_channel"
+    assert (tmp_path / "figures" / stem / "dimension_scores.png").exists()
+
+    # re-running resumes: nothing is generated again
+    calls = _two_arm_cli(monkeypatch, tmp_path, _SC_ARGV)
+    assert calls["generated"] == []
+
+
+def test_single_channel_only_fails_before_the_run_without_main_results(tmp_path, monkeypatch):
+    for key, value in _SC_ENV.items():
+        monkeypatch.setenv(key, value)
+    calls = {"generated": []}
+    with pytest.raises(RuntimeError, match="Cannot reuse HCAD-RAG results"):
+        calls = _two_arm_cli(monkeypatch, tmp_path, _SC_ARGV)
+    assert calls["generated"] == []
+    assert not (tmp_path / _SC_ENV["BENCHMARK_CHECKPOINT"]).exists()
+
+
+def test_reuse_refuses_to_append_to_the_reference_checkpoint(tmp_path, monkeypatch):
+    _run_main_benchmark(monkeypatch, tmp_path)
+    with pytest.raises(RuntimeError, match="own checkpoint"):
+        _two_arm_cli(monkeypatch, tmp_path, [
+            "base-paper", "--samples", "4", "--arms", "hcad_single_channel",
+            "--reuse-hcad-from", "base_paper_checkpoint.jsonl"])
+
+
+def test_existing_two_arm_checkpoint_keeps_its_head_to_head(tmp_path, monkeypatch):
+    """A checkpoint written by the old 2-arm cell still resumes and keeps the
+    pairwise verdicts it already paid for."""
+    import json
+
+    _run_main_benchmark(monkeypatch, tmp_path)
+    for key, value in _SC_ENV.items():
+        monkeypatch.setenv(key, value)
+    _two_arm_cli(monkeypatch, tmp_path, [
+        "base-paper", "--samples", "4", "--arms", "hcad,hcad_single_channel"])
+    calls = _two_arm_cli(monkeypatch, tmp_path, _SC_ARGV)
+    assert calls["generated"] == []
+    res = json.loads((tmp_path / _SC_ENV["BENCHMARK_RESULTS_FILE"]).read_text(encoding="utf-8"))
+    assert res["selection_based_assessment"]["hcad_vs_hcad_single_channel"]["n"] == 4
