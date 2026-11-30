@@ -213,3 +213,79 @@ def test_store_polarity_reports_paired_significance(monkeypatch, tmp_path):
     assert "hcad_vs_hcad_single_channel" in payload["significance_mcnemar_polarity_error"]
     n = payload["n_queries"]
     assert seen == [False] * n + [True] * n
+
+
+# ---------------------------------------------------------------------------
+# Notebook cell 9e, end to end: `base-paper --arms hcad,hcad_single_channel
+# --plot` must finish (the reduced-arm figures used to crash in the core-arm
+# gate AFTER the whole benchmark had run).
+# ---------------------------------------------------------------------------
+
+def _two_arm_cli(monkeypatch, tmp_path, argv):
+    import src.config as cfg
+    import src.evaluation.base_paper_evaluator as bpe
+    import src.evaluation.run_base_paper_benchmark as runner
+    import src.wandb_tracking as wt
+    from src.config import ARM_LABELS
+    from src.main import build_parser
+    from tests.test_review_fixes import _scripted_judge
+
+    msgs = lambda q, ctx: [{"role": "user", "content": q}]
+    retr = lambda q: [{"id": "d1", "text": f"evidence for {q}", "document": f"evidence for {q}"}]
+
+    def fake_build(arm_ids):
+        return {a: runner.BenchmarkArm(a, ARM_LABELS[a], retr, msgs) for a in arm_ids}
+
+    def fake_generate(arm, q, contexts):
+        text = ("HCADANS " if arm.arm_id == "hcad" else "other ") + q + " [Doc 1]"
+        return text, {"t_generation": 1.0, "prompt_tokens": 10, "completion_tokens": 5,
+                      "prefill_s": 0.1, "decode_s": 0.5, "tokens_per_second": 10.0}
+
+    calls = {"questions": 0}
+
+    def fake_questions(n, pool="test"):
+        calls["questions"] += 1
+        return [{"question": f"Clinical question number {i}?", "reference": f"ref {i}",
+                 "source": "paper_protocol", "difficulty_tier": 1 + i % 3, "pool": pool,
+                 "source_chunk_id": str(i)} for i in range(n)]
+
+    monkeypatch.setattr(runner, "RESULTS_DIR", tmp_path)
+    for name, sub in (("RESULTS_DIR", ""), ("FIGURES_DIR", "figures"), ("TABLES_DIR", "tables")):
+        monkeypatch.setattr(cfg, name, tmp_path / sub if sub else tmp_path)
+    monkeypatch.setattr(wt, "WANDB_MODE", "disabled")
+    monkeypatch.setenv("WANDB_CHECKPOINT_EVERY", "0")
+    monkeypatch.delenv("HCAD_EXPECTED_GATE_MODE", raising=False)
+    monkeypatch.setattr(runner, "build_arms", fake_build)
+    monkeypatch.setattr(runner, "generate_answer", fake_generate)
+    monkeypatch.setattr(runner, "generate_paper_protocol_questions", fake_questions)
+    monkeypatch.setattr(bpe.MultiJudgeEvaluator, "from_config",
+                        classmethod(lambda cls: _scripted_judge()))
+    args = build_parser().parse_args(argv)
+    args.func(args)
+    return calls
+
+
+def test_two_arm_single_channel_cli_run_with_plot(tmp_path, monkeypatch):
+    monkeypatch.setenv("BENCHMARK_CHECKPOINT", "base_paper_checkpoint_single_channel.jsonl")
+    monkeypatch.setenv("BENCHMARK_RESULTS_FILE",
+                       "base_paper_benchmark_results_single_channel.json")
+    _two_arm_cli(monkeypatch, tmp_path, [
+        "base-paper", "--samples", "4", "--arms", "hcad,hcad_single_channel", "--plot"])
+    stem = "base_paper_benchmark_results_single_channel"
+    assert (tmp_path / f"{stem}.json").exists()
+    assert (tmp_path / "latency_breakdown_single_channel.json").exists()
+    for fig in ("dimension_scores.png", "difficulty_tiers.png", "win_rates.png",
+                "latency_performance.png", "latency_breakdown.png"):
+        assert (tmp_path / "figures" / stem / fig).exists(), fig
+    assert (tmp_path / "tables" / stem / "table3_scores.csv").exists()
+
+
+def test_reduced_arm_plot_on_main_results_fails_before_the_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("BENCHMARK_RESULTS_FILE", raising=False)
+    monkeypatch.delenv("BENCHMARK_CHECKPOINT", raising=False)
+    calls = {"questions": 0}
+    with pytest.raises(SystemExit, match="closed_book, dense and hcad"):
+        calls = _two_arm_cli(monkeypatch, tmp_path, [
+            "base-paper", "--samples", "4", "--arms", "hcad,hcad_single_channel", "--plot"])
+    assert calls["questions"] == 0
+    assert not (tmp_path / "base_paper_checkpoint.jsonl").exists()

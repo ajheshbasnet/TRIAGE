@@ -115,9 +115,15 @@ def load_results(path: Path) -> Dict[str, Any]:
     return normalize_results(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-def _systems_present(scores: Dict[str, Any], context: str) -> List[str]:
-    """Core-arm gate + canonical ordering of the arms present."""
-    missing = [s for s in CORE_SYSTEMS if s not in scores]
+def _systems_present(scores: Dict[str, Any], context: str,
+                     require_core: bool = True) -> List[str]:
+    """Core-arm gate + canonical ordering of the arms present.
+
+    ``require_core=False`` is for explicitly reduced-arm variant runs (e.g.
+    ``--arms hcad,hcad_single_channel``), which render into their own
+    subfolder and are two-way comparisons by design.
+    """
+    missing = [s for s in CORE_SYSTEMS if s not in scores] if require_core else []
     if missing:
         raise ValueError(
             f"Core-arm protocol violated in {context}: missing systems {missing}. "
@@ -150,12 +156,13 @@ def _save(fig, name: str, figures_dir: Optional[Path] = None) -> Path:
 # Figures
 # ---------------------------------------------------------------------------
 
-def plot_dimension_scores(results: dict, figures_dir: Optional[Path] = None):
+def plot_dimension_scores(results: dict, figures_dir: Optional[Path] = None,
+                          require_core: bool = True):
     """Grouped bars: 5 dimensions + Overall per arm, with bootstrap 95% CIs."""
     scores = results.get("scoring_based_assessment", {})
     if not scores:
         return None
-    systems = _systems_present(scores, "dimension scores")
+    systems = _systems_present(scores, "dimension scores", require_core)
     cis = results.get("scoring_confidence_intervals") or {}
     fig, ax = plt.subplots(figsize=(max(11, 1.6 * len(systems) + 6), 5.5))
     n = len(systems)
@@ -180,12 +187,13 @@ def plot_dimension_scores(results: dict, figures_dir: Optional[Path] = None):
     return _save(fig, "dimension_scores.png", figures_dir)
 
 
-def plot_difficulty_tiers(results: dict, figures_dir: Optional[Path] = None):
+def plot_difficulty_tiers(results: dict, figures_dir: Optional[Path] = None,
+                          require_core: bool = True):
     """Overall score vs 1/2/3-stage difficulty per arm (base-paper Fig. 5)."""
     by_tier = results.get("scoring_by_difficulty_tier", {})
     if not by_tier:
         return None
-    systems = _systems_present(next(iter(by_tier.values()), {}), "difficulty tiers")
+    systems = _systems_present(next(iter(by_tier.values()), {}), "difficulty tiers", require_core)
     tiers = sorted(by_tier, key=int)
     fig, ax = plt.subplots(figsize=(8, 5))
     for sys_name in systems:
@@ -274,12 +282,13 @@ def plot_win_rates(results: dict, figures_dir: Optional[Path] = None,
     return _save(fig, "win_rates.png", figures_dir)
 
 
-def plot_latency_performance(results: dict, figures_dir: Optional[Path] = None):
+def plot_latency_performance(results: dict, figures_dir: Optional[Path] = None,
+                             require_core: bool = True):
     """Retrieval-only latency (mean +- std) vs quality; generation excluded."""
     scores = results.get("scoring_based_assessment", {})
     if not scores:
         return None
-    systems = _systems_present(scores, "latency trade-off")
+    systems = _systems_present(scores, "latency trade-off", require_core)
     breakdown = results.get("latency_breakdown") or {}
     lat = dict(results.get("retrieval_latency_seconds", {}))
     lat.setdefault(BASELINE_LABEL, 0.0)
@@ -323,13 +332,14 @@ def plot_latency_breakdown(results: dict, figures_dir: Optional[Path] = None):
     return _save(fig, "latency_breakdown.png", figures_dir)
 
 
-def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None):
+def plot_citation_grounding(results: dict, figures_dir: Optional[Path] = None,
+                            require_core: bool = True):
     """Citation coverage / count / precision for every arm."""
     citations = _relabel(results.get("citation_precision", {}))
     scores = results.get("scoring_based_assessment", {})
     if not citations:
         return None
-    systems = _systems_present(scores, "citation grounding")
+    systems = _systems_present(scores, "citation grounding", require_core)
     if BASELINE_LABEL not in citations:
         n_baseline = (next(iter(citations.values()), {}) or {}).get("n_answers", 0)
         citations[BASELINE_LABEL] = {"n_answers_with_citations": 0, "n_answers": n_baseline,

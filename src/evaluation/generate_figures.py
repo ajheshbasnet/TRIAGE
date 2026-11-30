@@ -350,7 +350,10 @@ def verify_consistency(results: Dict[str, Any], tables_dir: Path) -> List[str]:
 
 def generate_all(results_path: Optional[Path] = None, polarity_path: Optional[Path] = None,
                  hallucination_paths: Sequence[Path] = (), figures_dir: Optional[Path] = None,
-                 tables_dir: Optional[Path] = None) -> Dict[str, Any]:
+                 tables_dir: Optional[Path] = None,
+                 require_core_arms: bool = True) -> Dict[str, Any]:
+    """``require_core_arms=False`` lets an explicitly reduced-arm variant run
+    (no closed-book / dense arm) render its own figures."""
     figures_dir = Path(figures_dir or FIGURES_DIR)
     tables_dir = Path(tables_dir or TABLES_DIR)
     manifest: Dict[str, Any] = {"figures": {}, "tables": {}}
@@ -396,12 +399,12 @@ def generate_all(results_path: Optional[Path] = None, polarity_path: Optional[Pa
                         "Retrieval-only vs generation latency (mean, std)")
 
         figs = {
-            "dimension_scores": plots.plot_dimension_scores(results, figures_dir),
-            "difficulty_tiers": plots.plot_difficulty_tiers(results, figures_dir),
+            "dimension_scores": plots.plot_dimension_scores(results, figures_dir, require_core_arms),
+            "difficulty_tiers": plots.plot_difficulty_tiers(results, figures_dir, require_core_arms),
             "win_rates": plots.plot_win_rates(results, figures_dir, rows=plots.win_rate_rows(results)),
-            "latency_performance": plots.plot_latency_performance(results, figures_dir),
+            "latency_performance": plots.plot_latency_performance(results, figures_dir, require_core_arms),
             "latency_breakdown": plots.plot_latency_breakdown(results, figures_dir),
-            "citation_grounding": plots.plot_citation_grounding(results, figures_dir),
+            "citation_grounding": plots.plot_citation_grounding(results, figures_dir, require_core_arms),
         }
         manifest["figures"].update({k: str(v) for k, v in figs.items() if v})
         manifest["figure_series"] = {

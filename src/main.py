@@ -426,15 +426,27 @@ def cmd_base_paper(args):
         os.environ["WANDB_MODE"] = "disabled"
         import src.config as _cfg
         _cfg.WANDB_MODE = "disabled"
-    from src.evaluation.run_base_paper_benchmark import run_benchmark
+    import os
+    from src.evaluation.run_base_paper_benchmark import resolve_arms, run_benchmark
+    kwargs = _benchmark_kwargs(args)
+    results_name = os.getenv("BENCHMARK_RESULTS_FILE", "base_paper_benchmark_results.json")
+    is_main = results_name == "base_paper_benchmark_results.json"
+    want_plot = getattr(args, "plot", False)
+    # Figures of the MAIN results file must contain the core arms. Check that
+    # BEFORE the hours-long run instead of crashing in the plot step after it.
+    # Variant result files (own subfolder) may be reduced-arm comparisons.
+    arm_ids = resolve_arms(kwargs.get("arms"), kwargs.get("include_ablations"))
+    has_core = {"closed_book", "dense", "hcad"} <= set(arm_ids)
+    if want_plot and is_main and not has_core:
+        raise SystemExit(
+            f"--plot on the main results file needs the closed_book, dense and hcad arms "
+            f"(got {arm_ids}). Add them, drop --plot, or set BENCHMARK_RESULTS_FILE to a "
+            f"variant file name for a reduced-arm comparison.")
     results = run_benchmark(num_samples=args.samples, question_pool=args.question_pool,
-                            **_benchmark_kwargs(args))
-    if getattr(args, "plot", False) and results:
-        import os
+                            **kwargs)
+    if want_plot and results:
         from src.evaluation.generate_figures import generate_all
         from src.config import FIGURES_DIR, RESULTS_DIR, TABLES_DIR
-        results_name = os.getenv("BENCHMARK_RESULTS_FILE", "base_paper_benchmark_results.json")
-        is_main = results_name == "base_paper_benchmark_results.json"
         # Variant runs (e.g. learned tensor) render into their own subfolders
         # so they can never overwrite the main paper figures/tables.
         sub = "" if is_main else os.path.splitext(results_name)[0]
@@ -443,7 +455,8 @@ def cmd_base_paper(args):
             RESULTS_DIR / "polarity_benchmark.json" if is_main else None,
             sorted((RESULTS_DIR / "hallucination").glob("medhallu_*.json")) if is_main else (),
             figures_dir=FIGURES_DIR / sub if sub else None,
-            tables_dir=TABLES_DIR / sub if sub else None)
+            tables_dir=TABLES_DIR / sub if sub else None,
+            require_core_arms=has_core)
         for name, p_ in manifest["figures"].items():
             logger.info("Figure saved: %s (%s)", p_, name)
 
